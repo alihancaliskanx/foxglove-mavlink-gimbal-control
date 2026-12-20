@@ -1,6 +1,6 @@
 {
-  "name": "foxglove-gimbal-control",
-  "displayName": "Gimbal Control",
+  "name": "foxglove-mavlink-gimbal-control",
+  "displayName": "MAVLink Gimbal Control",
   "description": "Live gimbal pitch/yaw attitude visualizer and interactive pan/tilt/preset controller for Foxglove Studio.",
   "publisher": "alihancaliskanx",
   "homepage": "",

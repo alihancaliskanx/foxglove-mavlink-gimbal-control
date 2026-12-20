@@ -1,4 +1,4 @@
-# foxglove-gimbal-control
+# foxglove-mavlink-gimbal-control
 
 Live gimbal pitch/yaw attitude visualizer and interactive pan/tilt/preset controller for Foxglove Studio.
 
