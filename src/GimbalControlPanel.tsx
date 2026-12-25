@@ -9,6 +9,7 @@ import { CSSProperties, ReactElement, useCallback, useEffect, useLayoutEffect, u
 import { createRoot } from "react-dom/client";
 
 type GimbalConfig = {
+  prefix: string;
   attitudeTopic: string;
   commandTopic: string;
   pitchMin: number;
@@ -35,6 +36,7 @@ type Vector3StampedLike = {
 };
 
 const DEFAULT_CONFIG: GimbalConfig = {
+  prefix: "",
   attitudeTopic: "",
   commandTopic: "",
   pitchMin: -135,
@@ -43,6 +45,8 @@ const DEFAULT_CONFIG: GimbalConfig = {
   yawMax: 160,
   stepDeg: 10,
 };
+
+const ATTITUDE_SUFFIX = "/gimbal/attitude";
 
 const VECTOR3_SCHEMA = "geometry_msgs/msg/Vector3";
 const VECTOR3_DATATYPES = new Map([
@@ -66,12 +70,24 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function normalizePrefix(raw: string): string {
+  const trimmed = raw
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/[^A-Za-z0-9_/]/g, "_");
+  if (trimmed.length === 0) {
+    return "";
+  }
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
 function parseInitialConfig(raw: unknown): GimbalConfig {
   if (typeof raw !== "object" || raw == null) {
     return { ...DEFAULT_CONFIG };
   }
   const obj = raw as Partial<Record<keyof GimbalConfig, unknown>>;
   return {
+    prefix: typeof obj.prefix === "string" ? obj.prefix : DEFAULT_CONFIG.prefix,
     attitudeTopic: typeof obj.attitudeTopic === "string" ? obj.attitudeTopic : DEFAULT_CONFIG.attitudeTopic,
     commandTopic: typeof obj.commandTopic === "string" ? obj.commandTopic : DEFAULT_CONFIG.commandTopic,
     pitchMin: typeof obj.pitchMin === "number" && Number.isFinite(obj.pitchMin) ? obj.pitchMin : DEFAULT_CONFIG.pitchMin,
@@ -337,43 +353,50 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
         (t) =>
           t.schemaName === "geometry_msgs/msg/Vector3Stamped" ||
           t.schemaName === "geometry_msgs/Vector3Stamped" ||
-          t.name.endsWith("/gimbal/attitude"),
+          t.name.endsWith(ATTITUDE_SUFFIX),
       )
       .map((t) => t.name);
   }, [topics]);
+
+  const detectedPrefixes = useMemo(() => {
+    const names = (topics ?? []).map((t) => t.name).filter((name) => name.endsWith(ATTITUDE_SUFFIX));
+    return Array.from(new Set(names)).map((name) => name.slice(0, -ATTITUDE_SUFFIX.length));
+  }, [topics]);
+
+  const effectivePrefix = useMemo(() => {
+    if (config.prefix.trim().length > 0) {
+      return normalizePrefix(config.prefix);
+    }
+    const attitudeTopic = config.attitudeTopic.trim();
+    if (attitudeTopic.length > 0) {
+      return attitudeTopic.endsWith(ATTITUDE_SUFFIX)
+        ? attitudeTopic.slice(0, -ATTITUDE_SUFFIX.length)
+        : undefined;
+    }
+    return detectedPrefixes.length === 1 ? detectedPrefixes[0] : undefined;
+  }, [config.attitudeTopic, config.prefix, detectedPrefixes]);
 
   const resolvedAttitudeTopic = useMemo(() => {
     const configured = config.attitudeTopic.trim();
     if (configured.length > 0) {
       return configured;
     }
-    if (!topics) {
-      return "";
-    }
-    const exactSchemaMatch = topics.find(
-      (t) =>
-        t.name.endsWith("/gimbal/attitude") &&
-        (t.schemaName === "geometry_msgs/msg/Vector3Stamped" ||
-          t.schemaName === "geometry_msgs/Vector3Stamped"),
-    );
-    if (exactSchemaMatch) {
-      return exactSchemaMatch.name;
-    }
-    const suffixMatch = topics.find((t) => t.name.endsWith("/gimbal/attitude"));
-    return suffixMatch?.name ?? "";
-  }, [config.attitudeTopic, topics]);
+    return effectivePrefix != undefined ? `${effectivePrefix}${ATTITUDE_SUFFIX}` : "";
+  }, [config.attitudeTopic, effectivePrefix]);
 
   const resolvedCommandTopic = useMemo(() => {
     const configured = config.commandTopic.trim();
     if (configured.length > 0) {
       return configured;
     }
-    if (resolvedAttitudeTopic.endsWith("/gimbal/attitude")) {
-      const prefix = resolvedAttitudeTopic.slice(0, -"/gimbal/attitude".length);
-      return `${prefix}/gimbal/command`;
-    }
-    return "";
-  }, [config.commandTopic, resolvedAttitudeTopic]);
+    return effectivePrefix != undefined ? `${effectivePrefix}/gimbal/command` : "";
+  }, [config.commandTopic, effectivePrefix]);
+
+  const addressedVehicle =
+    resolvedCommandTopic.length > 0
+      ? resolvedCommandTopic.replace(/\/gimbal\/command$/, "") || "/"
+      : "no vehicle";
+  const severalVehicles = detectedPrefixes.length > 1 && resolvedAttitudeTopic.length === 0;
 
   // Persist config changes
   useEffect(() => {
@@ -392,7 +415,7 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
     }
 
     setConfig((prev) => {
-      if (key === "attitudeTopic" || key === "commandTopic") {
+      if (key === "prefix" || key === "attitudeTopic" || key === "commandTopic") {
         return { ...prev, [key]: typeof value === "string" ? value : "" };
       }
       if (
@@ -420,6 +443,12 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
         topics: {
           label: "Topics",
           fields: {
+            prefix: {
+              label: "Prefix",
+              input: "string",
+              value: config.prefix,
+              placeholder: effectivePrefix ? `${effectivePrefix} (auto)` : "Auto-detect",
+            },
             attitudeTopic: {
               label: "Attitude Topic",
               input: "autocomplete",
@@ -474,7 +503,7 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
         },
       },
     });
-  }, [attitudeCandidates, config, context, handleSettingsAction]);
+  }, [attitudeCandidates, config, context, effectivePrefix, handleSettingsAction]);
 
   // Setup Foxglove render lifecycle
   useLayoutEffect(() => {
@@ -569,11 +598,16 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
     };
   }, [context, resolvedCommandTopic]);
 
-  // Keep targets within configured limits when limits change
+  useEffect(() => {
+    setTargetPitch(0);
+    setTargetYaw(0);
+  }, [resolvedCommandTopic]);
+
+  // Keep targets within configured limits when limits or the vehicle change
   useEffect(() => {
     setTargetPitch((prev) => clamp(prev, config.pitchMin, config.pitchMax));
     setTargetYaw((prev) => clamp(prev, config.yawMin, config.yawMax));
-  }, [config.pitchMin, config.pitchMax, config.yawMin, config.yawMax]);
+  }, [config.pitchMin, config.pitchMax, config.yawMin, config.yawMax, resolvedCommandTopic]);
 
   const sendCommand = useCallback(
     (nextPitch: number, nextYaw: number) => {
@@ -621,6 +655,7 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
             />
             {publishReady ? "Publish" : "Read-Only"}
           </span>
+          <span style={styles.vehicle}>{addressedVehicle}</span>
         </div>
         <div style={styles.telemetryStrip}>
           <span>
@@ -646,6 +681,15 @@ function GimbalControlPanel({ context }: { context: PanelExtensionContext }): Re
           Cmd: {resolvedCommandTopic || "none"}
         </span>
       </div>
+
+      {(severalVehicles || resolvedCommandTopic.length === 0) && (
+        <div style={styles.notice}>
+          {severalVehicles
+            ? `Several vehicles: ${detectedPrefixes.join(", ")}.`
+            : "No vehicle selected."}{" "}
+          Set Prefix in the panel settings.
+        </div>
+      )}
 
       <div style={styles.gaugesRow}>
         <PitchGauge
@@ -876,6 +920,14 @@ const styles: Record<string, CSSProperties> = {
     fontSize: 12,
     fontWeight: 600,
     color: "#e4e4e7",
+  },
+  vehicle: {
+    fontFamily: "ui-monospace, monospace",
+    fontSize: 11,
+    color: "#e4e4e7",
+  },
+  notice: {
+    color: "#f59e0b",
   },
   statusBadge: {
     display: "inline-flex",
